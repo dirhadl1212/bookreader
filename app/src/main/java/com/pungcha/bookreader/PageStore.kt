@@ -15,6 +15,8 @@ data class Page(
     var text: String,
     val image: String,
     val added: Long,
+    /** 사진을 찍은 시각 (책을 앞에서부터 찍으므로 순서를 정하는 데 씀) */
+    val taken: Long = added,
 ) {
     fun pageNumber(): Int? = Regex("\\d+").find(page)?.value?.toIntOrNull()
 }
@@ -39,6 +41,7 @@ object PageStore {
                         text = o.optString("text"),
                         image = o.optString("image"),
                         added = o.optLong("added"),
+                        taken = o.optLong("taken", o.optLong("added")),
                     )
                 )
             }
@@ -55,7 +58,7 @@ object PageStore {
             arr.put(
                 JSONObject()
                     .put("id", it.id).put("title", it.title).put("page", it.page)
-                    .put("text", it.text).put("image", it.image).put("added", it.added)
+                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken)
             )
         }
         val tmp = File(ctx.filesDir, "$FILE.tmp")
@@ -63,9 +66,34 @@ object PageStore {
         tmp.renameTo(File(ctx.filesDir, FILE))
     }
 
-    /** 쪽 번호가 있으면 쪽 번호 순서, 없으면 찍은 순서 */
+    /**
+     * 순서 정하기
+     * 1) 먼저 사진 찍은 시각 순서로 늘어놓고
+     * 2) 쪽 번호가 보인 페이지는 그 번호를 쓰고,
+     *    번호가 안 보인 페이지는 '바로 앞에 찍은 번호 있는 페이지' 바로 뒤로 붙인다.
+     * → 쪽 번호가 몇 장만 보여도, 섞어서 찍어도 책 순서대로 정리된다.
+     */
     fun sort(pages: MutableList<Page>) {
-        pages.sortWith(compareBy<Page>({ it.pageNumber() ?: Int.MAX_VALUE }, { it.added }))
+        val byTime = pages.sortedWith(compareBy<Page>({ it.taken }, { it.added }))
+        val est = HashMap<String, Double>()
+        // 앞쪽(아직 번호를 못 만난 구간)은 뒤에 나오는 첫 번호보다 앞에 오게
+        val firstNum = byTime.firstNotNullOfOrNull { it.pageNumber() }?.toDouble() ?: 0.0
+        var base = firstNum - 1.0
+        var step = 0
+        val lead = byTime.indexOfFirst { it.pageNumber() != null }.let { if (it < 0) byTime.size else it }
+        byTime.forEachIndexed { i, p ->
+            val n = p.pageNumber()
+            if (n != null) {
+                base = n.toDouble(); step = 0
+                est[p.id] = base
+            } else if (i < lead) {
+                est[p.id] = firstNum - 1.0 + (i + 1).toDouble() / (lead + 1)
+            } else {
+                step++
+                est[p.id] = base + step * 0.001
+            }
+        }
+        pages.sortWith(compareBy<Page>({ est[it.id] ?: 0.0 }, { it.taken }, { it.added }))
     }
 
     fun saveThumb(ctx: Context, id: String, bmp: Bitmap): String {

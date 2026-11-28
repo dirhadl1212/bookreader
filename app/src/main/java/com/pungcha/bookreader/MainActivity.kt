@@ -14,7 +14,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -42,8 +41,9 @@ class MainActivity : AppCompatActivity() {
             if (ok && uri != null) process(listOf(uri), fromCamera = true, openAfter = false)
         }
 
+    // 장수 제한 없이 여러 장 고르기 (갤러리·파일 앱 모두)
     private val pickImages =
-        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris ->
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
             if (uris.isNotEmpty()) process(uris, fromCamera = false, openAfter = false)
         }
 
@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<MaterialButton>(R.id.btnCamera).setOnClickListener { openCamera() }
         findViewById<MaterialButton>(R.id.btnGallery).setOnClickListener {
-            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            pickImages.launch("image/*")
         }
 
         status.text = "버전 ${Updater.currentName(this)} · " + status.text
@@ -148,11 +148,13 @@ class MainActivity : AppCompatActivity() {
         busy = true
         status.text = "글자 읽는 중… 0 / ${uris.size}장"
         worker.execute {
+            // 찍은 시각 순서대로 처리 (책 앞쪽부터)
+            val ordered = uris.map { it to PhotoTime.of(this, it) }.sortedBy { it.second }
             var added = 0
             var dup = 0
             var fail = 0
             var firstKey: String? = null
-            uris.forEachIndexed { n, uri ->
+            ordered.forEachIndexed { n, (uri, taken) ->
                 runOnUiThread { status.text = "글자 읽는 중… ${n + 1} / ${uris.size}장" }
                 try {
                     val r = Ocr.read(this, uri)
@@ -168,6 +170,7 @@ class MainActivity : AppCompatActivity() {
                             text = r.text,
                             image = thumb,
                             added = System.currentTimeMillis() + n,
+                            taken = taken,
                         )
                         val latch = java.util.concurrent.CountDownLatch(1)
                         runOnUiThread {

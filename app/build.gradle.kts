@@ -49,6 +49,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.1")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     // 휴대폰 안에서 한국어 글자를 읽는 구글 ML Kit (인터넷 없이 동작)
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
 }
