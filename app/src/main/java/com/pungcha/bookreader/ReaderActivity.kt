@@ -65,7 +65,8 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("settings", MODE_PRIVATE)
 
-        pages = PageStore.load(this)
+        pages = PageStore.load(this).filter { it.book == Books.current(this) }.toMutableList()
+        PageStore.sort(pages)
         if (pages.isEmpty()) { finish(); return }
         index = intent.getIntExtra("index", 0).coerceIn(0, pages.size - 1)
         pendingPlay = intent.getBooleanExtra("autoplay", false)
@@ -133,44 +134,16 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (pendingPlay) { pendingPlay = false; play(0) }
     }
 
-    private fun loadVoices() {
-        val all = try { tts.voices } catch (_: Exception) { null } ?: emptySet()
-        koVoices = all.filter {
-            it.locale.language == "ko" &&
-                !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-        }.sortedWith(compareByDescending<Voice> { gender(it) }.thenBy { it.isNetworkConnectionRequired }.thenBy { it.name })
-    }
+    private fun loadVoices() { koVoices = Voices.korean(tts) }
 
-    /** 1 = 여자, -1 = 남자, 0 = 모름 (구글·삼성 음성 이름 규칙으로 짐작) */
-    private fun gender(v: Voice): Int {
-        val n = v.name.lowercase(Locale.ROOT)
-        return when {
-            n.contains("female") || n.contains("-ism") || n.contains("-kob") || n.contains("smtf") || n.contains("yuna") -> 1
-            n.contains("male") || n.contains("-koc") || n.contains("-kod") || n.contains("smtm") -> -1
-            else -> 0
-        }
-    }
+    private fun gender(v: Voice) = Voices.gender(v)
 
-    private fun voiceLabels(): List<String> {
-        var f = 0; var m = 0; var u = 0
-        return koVoices.map {
-            val base = when (gender(it)) {
-                1 -> "여자 목소리 ${++f}"
-                -1 -> "남자 목소리 ${++m}"
-                else -> "목소리 ${++u}"
-            }
-            base + if (it.isNetworkConnectionRequired) " (인터넷 필요)" else ""
-        }
-    }
+    private fun narratorVoice(): Voice? = Voices.narrator(this, koVoices)
 
-    private fun narratorVoice(): Voice? =
-        koVoices.firstOrNull { it.name == prefs.getString("voice", null) } ?: koVoices.firstOrNull()
-
-    private fun rate() = prefs.getFloat("rate", 0.95f)
+    private fun rate() = Voices.rate(this)
 
     private fun setRate(r: Float) {
-        val v = (r * 20).roundToInt() / 20f
-        prefs.edit().putFloat("rate", v.coerceIn(0.6f, 1.5f)).apply()
+        Voices.setRate(this, r)
         updateSpeedLabel()
     }
 
@@ -182,7 +155,7 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun updateSpeedLabel() {
-        speedLabel.text = String.format(Locale.KOREA, "%.2f배", rate()).replace("0배", "배")
+        speedLabel.text = Voices.rateLabel(rate())
     }
 
     // ---------------- 읽기 ----------------
@@ -350,59 +323,11 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (!ready) {
             Toast.makeText(this, "음성 엔진을 준비하는 중이에요.", Toast.LENGTH_SHORT).show(); return
         }
-        loadVoices()
-        val pad = dp(20)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, dp(8), pad, 0)
+        pause()
+        Voices.showDialog(this, tts) {
+            loadVoices()
+            speed.progress = ((rate() - 0.6f) / 0.05f).roundToInt().coerceIn(0, 18)
+            updateSpeedLabel()
         }
-        box.addView(TextView(this).apply { text = "해설 목소리 (여자 목소리를 골라 주세요)"; textSize = 15f })
-        val spinner = Spinner(this)
-        val labels = voiceLabels()
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-            labels.ifEmpty { listOf("기본 목소리") })
-        val sel = koVoices.indexOfFirst { it.name == narratorVoice()?.name }
-        if (sel >= 0) spinner.setSelection(sel)
-        box.addView(spinner)
-
-        val test = MaterialButton(this).apply { text = "🔊 이 목소리 들어 보기" }
-        test.setOnClickListener {
-            pause()
-            koVoices.getOrNull(spinner.selectedItemPosition)?.let { tts.setVoice(it) }
-            tts.setPitch(1.0f); tts.setSpeechRate(rate())
-            tts.speak("안녕하세요. 지금부터 책을 읽어 줄게요. 이 목소리 어때요?", TextToSpeech.QUEUE_FLUSH, null, "test")
-        }
-        box.addView(test)
-
-        val act = CheckBox(this).apply {
-            text = "인물 대사는 목소리를 바꿔 실감 나게 읽기"
-            isChecked = prefs.getBoolean("act", true)
-        }
-        val auto = CheckBox(this).apply {
-            text = "한 페이지가 끝나면 다음 페이지 이어 읽기"
-            isChecked = prefs.getBoolean("auto", true)
-        }
-        box.addView(act); box.addView(auto)
-
-        box.addView(TextView(this).apply {
-            text = "목소리가 적거나 어색하면 ‘음성 설정 열기’에서 Google 음성 서비스를 고르고 한국어 음성 데이터를 받아 주세요. 더 자연스러운 목소리가 생겨요."
-            textSize = 13f
-            setPadding(0, dp(8), 0, 0)
-        })
-
-        AlertDialog.Builder(this)
-            .setTitle("🔊 목소리 설정")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("저장") { _, _ ->
-                val e = prefs.edit()
-                koVoices.getOrNull(spinner.selectedItemPosition)?.let { e.putString("voice", it.name) }
-                e.putBoolean("act", act.isChecked).putBoolean("auto", auto.isChecked).apply()
-                pause()
-            }
-            .setNeutralButton("음성 설정 열기") { _, _ ->
-                try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (_: Exception) {}
-            }
-            .setNegativeButton("취소") { _, _ -> pause() }
-            .show()
     }
 }

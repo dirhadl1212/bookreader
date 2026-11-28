@@ -19,6 +19,8 @@ data class Page(
     val taken: Long = added,
     /** 정해진 순서 (Claude 정리나 손으로 옮긴 결과). -1 = 아직 없음 */
     var seq: Int = -1,
+    /** 어느 책의 페이지인지 */
+    var book: String = Books.DEFAULT,
 ) {
     fun pageNumber(): Int? = Regex("\\d+").find(page)?.value?.toIntOrNull()
 }
@@ -45,6 +47,7 @@ object PageStore {
                         added = o.optLong("added"),
                         taken = o.optLong("taken", o.optLong("added")),
                         seq = o.optInt("seq", -1),
+                        book = o.optString("book", Books.DEFAULT).ifEmpty { Books.DEFAULT },
                     )
                 )
             }
@@ -61,7 +64,7 @@ object PageStore {
             arr.put(
                 JSONObject()
                     .put("id", it.id).put("title", it.title).put("page", it.page)
-                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken).put("seq", it.seq)
+                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken).put("seq", it.seq).put("book", it.book)
             )
         }
         val tmp = File(ctx.filesDir, "$FILE.tmp")
@@ -106,6 +109,12 @@ object PageStore {
 
     /** 지금 보이는 순서를 '정해진 순서'로 고정 */
     fun fixOrder(pages: List<Page>) { pages.forEachIndexed { i, p -> p.seq = i } }
+
+    /** 한 권의 페이지만 바꿔 저장 (다른 책 페이지는 그대로 둔다) */
+    fun saveBook(ctx: Context, book: String, pages: List<Page>) {
+        val others = load(ctx).filter { it.book != book }
+        save(ctx, others + pages)
+    }
 
     fun saveThumb(ctx: Context, id: String, bmp: Bitmap): String {
         val dir = File(ctx.filesDir, "thumbs").apply { mkdirs() }

@@ -34,6 +34,8 @@ class MainActivity : AppCompatActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var cameraUri: Uri? = null
     private var busy = false
+    private var book = Books.DEFAULT
+    private var tts: android.speech.tts.TextToSpeech? = null
 
     private val takePicture =
         registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -61,6 +63,8 @@ class MainActivity : AppCompatActivity() {
         list.setOnItemLongClickListener { _, _, pos, _ -> showOptions(pos); true }
 
         findViewById<MaterialButton>(R.id.btnCamera).setOnClickListener { openCamera() }
+        findViewById<MaterialButton>(R.id.btnBook).setOnClickListener { if (!busy) openBooks() }
+        findViewById<MaterialButton>(R.id.btnVoice).setOnClickListener { openVoice() }
         findViewById<MaterialButton>(R.id.btnOrder).apply {
             setOnClickListener { if (apiKey().isEmpty()) askKey { runOrder(null) } else runOrder(null) }
             setOnLongClickListener { askKey(null); true }
@@ -116,9 +120,76 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun reload() {
+        book = Books.current(this)
         pages.clear()
-        pages.addAll(PageStore.load(this))
+        pages.addAll(PageStore.load(this).filter { it.book == book })
+        PageStore.sort(pages)
+        val name = Books.load(this).firstOrNull { it.id == book }?.name ?: "책"
+        findViewById<MaterialButton>(R.id.btnBook).text = "📚 $name ▾"
         refresh()
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    /** 🔊 목소리·속도: 휴대폰 음성 엔진을 켠 뒤 설정 창을 연다 */
+    private fun openVoice() {
+        val t = tts
+        if (t != null) { Voices.showDialog(this, t) {}; return }
+        status.text = "목소리를 불러오는 중…"
+        tts = android.speech.tts.TextToSpeech(this) { s ->
+            val engine = tts
+            if (engine != null && s == android.speech.tts.TextToSpeech.SUCCESS) {
+                engine.setLanguage(java.util.Locale.KOREAN)
+                status.text = ""
+                Voices.showDialog(this, engine) {}
+            } else {
+                status.text = "휴대폰 음성 엔진을 찾지 못했어요."
+                tts = null
+            }
+        }
+    }
+
+    /** 📚 책 고르기 / 새 책 / 이름 바꾸기 / 지우기 */
+    private fun openBooks() {
+        val books = Books.load(this)
+        val counts = PageStore.load(this).groupingBy { it.book }.eachCount()
+        val names = books.map { "${if (it.id == book) "✔ " else ""}${it.name}  (${counts[it.id] ?: 0}쪽)" } +
+            listOf("＋ 새 책 만들기", "✏️ 지금 책 이름 바꾸기", "🗑 지금 책 지우기")
+        AlertDialog.Builder(this)
+            .setTitle("📚 책장")
+            .setItems(names.toTypedArray()) { _, i ->
+                when {
+                    i < books.size -> { Books.setCurrent(this, books[i].id); reload() }
+                    i == books.size -> nameDialog("새 책 이름", "") { n -> Books.add(this, n); reload() }
+                    i == books.size + 1 -> {
+                        val cur = books.firstOrNull { it.id == book }
+                        nameDialog("책 이름 바꾸기", cur?.name ?: "") { n -> Books.rename(this, book, n); reload() }
+                    }
+                    else -> {
+                        val cur = books.firstOrNull { it.id == book } ?: return@setItems
+                        AlertDialog.Builder(this)
+                            .setMessage("‘${cur.name}’ 책과 그 안의 페이지 ${counts[cur.id] ?: 0}쪽을 모두 지울까요?")
+                            .setPositiveButton("지우기") { _, _ -> Books.delete(this, cur.id); reload() }
+                            .setNegativeButton("취소", null).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun nameDialog(title: String, value: String, done: (String) -> Unit) {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val input = EditText(this).apply { setText(value); hint = "예: 라만차의 기사 돈키호테"; setSingleLine() }
+        val box = LinearLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(input, LinearLayout.LayoutParams(-1, -2)) }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("확인") { _, _ -> input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(done) }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private fun refresh() {
@@ -175,6 +246,7 @@ class MainActivity : AppCompatActivity() {
                             image = thumb,
                             added = System.currentTimeMillis() + n,
                             taken = taken,
+                            book = book,
                         )
                         val latch = java.util.concurrent.CountDownLatch(1)
                         runOnUiThread {
@@ -185,7 +257,7 @@ class MainActivity : AppCompatActivity() {
                             } else {
                                 pages.add(page)
                                 PageStore.sort(pages)
-                                PageStore.save(this, pages)
+                                PageStore.saveBook(this, book, pages)
                                 refresh()
                                 added++
                             }
@@ -252,7 +324,7 @@ class MainActivity : AppCompatActivity() {
         val a = pages[pos]; val b = pages[to]
         val t = a.seq; a.seq = b.seq; b.seq = t
         PageStore.sort(pages)
-        PageStore.save(this, pages)
+        PageStore.saveBook(this, book, pages)
         refresh()
         list.setSelection(maxOf(0, to - 1))
     }
@@ -309,7 +381,7 @@ class MainActivity : AppCompatActivity() {
                     val idx = ids.withIndex().associate { it.value to it.index }
                     pages.forEach { it.seq = idx[it.id] ?: (ids.size + pages.indexOf(it)) }
                     PageStore.sort(pages)
-                    PageStore.save(this, pages)
+                    PageStore.saveBook(this, book, pages)
                     refresh()
                     status.text = "이야기 순서대로 정리했어요. 틀린 곳은 길게 눌러 옮길 수 있어요."
                 }.onFailure { e ->
@@ -349,7 +421,7 @@ class MainActivity : AppCompatActivity() {
                 p.page = page.text.toString().trim()
                 p.text = text.text.toString().trim().ifEmpty { p.text }
                 PageStore.sort(pages)
-                PageStore.save(this, pages)
+                PageStore.saveBook(this, book, pages)
                 refresh()
             }
             .setNegativeButton("취소", null)
@@ -362,7 +434,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("지우기") { _, _ ->
                 pages.remove(p)
                 PageStore.deleteThumb(p)
-                PageStore.save(this, pages)
+                PageStore.saveBook(this, book, pages)
                 refresh()
             }
             .setNegativeButton("취소", null)
