@@ -230,24 +230,46 @@ class MainActivity : AppCompatActivity() {
             var dup = 0
             var fail = 0
             var firstKey: String? = null
+            var unverified = 0
+            var verifyError: String? = null
             ordered.forEachIndexed { n, (uri, taken) ->
                 runOnUiThread { status.text = "글자 읽는 중… ${n + 1} / ${uris.size}장" }
                 try {
                     val r = Ocr.read(this, uri)
-                    if (r.text.count { it in '가'..'힣' } < 5) {
+                    // 휴대폰이 읽은 글을 Claude가 원본 사진과 대조해 바로잡는다 (키가 있을 때)
+                    var text = r.text
+                    var pageNo = r.page
+                    var verified = false
+                    val key = apiKey()
+                    if (key.isNotEmpty()) {
+                        runOnUiThread { status.text = "사진과 글자 대조하는 중… ${n + 1} / ${uris.size}장" }
+                        try {
+                            val v = Verifier.verify(key, r.bitmap, r.text)
+                            text = v.text
+                            if (v.page.isNotEmpty()) pageNo = v.page
+                            verified = true
+                        } catch (e: Exception) {
+                            unverified++
+                            verifyError = e.message
+                        }
+                    }
+                    if (text.count { it in '가'..'힣' } < 5) {
                         fail++
                     } else {
                         val id = UUID.randomUUID().toString().take(12)
                         val thumb = PageStore.saveThumb(this, id, r.bitmap)
+                        val photo = PageStore.savePhoto(this, id, r.bitmap)
                         val page = Page(
                             id = id,
-                            title = makeTitle(r.text),
-                            page = r.page,
-                            text = r.text,
+                            title = makeTitle(text),
+                            page = pageNo,
+                            text = text,
                             image = thumb,
                             added = System.currentTimeMillis() + n,
                             taken = taken,
                             book = book,
+                            verified = verified,
+                            photo = photo,
                         )
                         val latch = java.util.concurrent.CountDownLatch(1)
                         runOnUiThread {
@@ -276,6 +298,8 @@ class MainActivity : AppCompatActivity() {
                     append("${added}장을 읽었어요.")
                     if (dup > 0) append(" 이미 있는 페이지 ${dup}장은 뺐어요.")
                     if (fail > 0) append(" ${fail}장은 글자를 찾지 못했어요. 밝은 곳에서 다시 찍어 주세요.")
+                    if (apiKey().isEmpty() && added > 0) append(" (🔀 버튼에 API 키를 넣으면 사진과 대조해 오타를 고쳐요)")
+                    else if (unverified > 0) append(" ${unverified}장은 사진 대조를 못 했어요: $verifyError (길게 눌러 다시 대조할 수 있어요)")
                 }
                 status.text = msg
                 // 공유로 들어온 사진은 바로 읽어 주기 시작 (이미 있던 페이지여도 그 페이지부터)
@@ -307,15 +331,48 @@ class MainActivity : AppCompatActivity() {
         val p = pages.getOrNull(pos) ?: return
         AlertDialog.Builder(this)
             .setTitle(p.title)
-            .setItems(arrayOf("⬆ 위로 옮기기", "⬇ 아래로 옮기기", "✏️ 제목·쪽 번호·글자 고치기", "🗑 이 페이지 지우기")) { _, which ->
+            .setItems(arrayOf("⬆ 위로 옮기기", "⬇ 아래로 옮기기", "🔍 사진과 다시 대조해 오타 고치기", "✏️ 제목·쪽 번호·글자 직접 고치기", "🗑 이 페이지 지우기")) { _, which ->
                 when (which) {
                     0 -> move(pos, -1)
                     1 -> move(pos, +1)
-                    2 -> editPage(p)
+                    2 -> reverify(p)
+                    3 -> editPage(p)
                     else -> confirmDelete(p)
                 }
             }
             .show()
+    }
+
+    /** 보관해 둔 원본 사진으로 다시 대조 */
+    private fun reverify(p: Page) {
+        if (busy) return
+        val key = apiKey()
+        if (key.isEmpty()) { askKey { reverify(p) }; return }
+        if (p.photo.isEmpty() || !File(p.photo).exists()) {
+            status.text = "이 페이지는 원본 사진이 보관되어 있지 않아요(예전 버전에서 넣은 페이지). 사진을 다시 넣어 주세요."
+            return
+        }
+        busy = true
+        status.text = "사진과 글자 대조하는 중…"
+        worker.execute {
+            val result = try {
+                val bmp = BitmapFactory.decodeFile(p.photo)
+                Result.success(Verifier.verify(key, bmp, p.text))
+            } catch (e: Exception) { Result.failure(e) }
+            runOnUiThread {
+                busy = false
+                result.onSuccess { v ->
+                    val changed = v.text != p.text
+                    p.text = v.text
+                    if (v.page.isNotEmpty()) p.page = v.page
+                    p.verified = true
+                    PageStore.sort(pages)
+                    PageStore.saveBook(this, book, pages)
+                    refresh()
+                    status.text = if (changed) "사진과 대조해서 고쳤어요." else "사진과 똑같아요. 고칠 곳이 없어요."
+                }.onFailure { e -> status.text = "대조하지 못했어요: ${e.message}" }
+            }
+        }
     }
 
     private fun move(pos: Int, dir: Int) {
@@ -452,7 +509,8 @@ class MainActivity : AppCompatActivity() {
             val v = convertView ?: layoutInflater.inflate(R.layout.item_page, parent, false)
             val p = pages[position]
             v.findViewById<TextView>(R.id.title).text = "${position + 1}. ${p.title}"
-            v.findViewById<TextView>(R.id.page).text = p.page.ifEmpty { "쪽 번호가 안 보여요" }
+            v.findViewById<TextView>(R.id.page).text =
+                p.page.ifEmpty { "쪽 번호 없음" } + if (p.verified) " · ✓ 사진과 확인" else " · 확인 전"
             val img = v.findViewById<ImageView>(R.id.thumb)
             img.setImageBitmap(cache.getOrPut(p.image) { BitmapFactory.decodeFile(p.image) })
             v.findViewById<MaterialButton>(R.id.play).setOnClickListener { openReader(position, autoplay = true) }

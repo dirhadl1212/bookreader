@@ -21,6 +21,10 @@ data class Page(
     var seq: Int = -1,
     /** 어느 책의 페이지인지 */
     var book: String = Books.DEFAULT,
+    /** Claude가 원본 사진과 대조해 확인했는지 */
+    var verified: Boolean = false,
+    /** 대조용 원본 사진 (중간 크기) */
+    val photo: String = "",
 ) {
     fun pageNumber(): Int? = Regex("\\d+").find(page)?.value?.toIntOrNull()
 }
@@ -48,6 +52,8 @@ object PageStore {
                         taken = o.optLong("taken", o.optLong("added")),
                         seq = o.optInt("seq", -1),
                         book = o.optString("book", Books.DEFAULT).ifEmpty { Books.DEFAULT },
+                        verified = o.optBoolean("verified", false),
+                        photo = o.optString("photo"),
                     )
                 )
             }
@@ -64,7 +70,7 @@ object PageStore {
             arr.put(
                 JSONObject()
                     .put("id", it.id).put("title", it.title).put("page", it.page)
-                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken).put("seq", it.seq).put("book", it.book)
+                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken).put("seq", it.seq).put("book", it.book).put("verified", it.verified).put("photo", it.photo)
             )
         }
         val tmp = File(ctx.filesDir, "$FILE.tmp")
@@ -129,6 +135,17 @@ object PageStore {
 
     fun deleteThumb(page: Page) {
         try { File(page.image).delete() } catch (_: Exception) {}
+        try { if (page.photo.isNotEmpty()) File(page.photo).delete() } catch (_: Exception) {}
+    }
+
+    /** 나중에 다시 대조할 수 있게 원본 사진을 중간 크기로 보관 */
+    fun savePhoto(ctx: Context, id: String, bmp: Bitmap): String {
+        val dir = File(ctx.filesDir, "photos").apply { mkdirs() }
+        val s = minOf(1f, 1600f / maxOf(bmp.width, bmp.height))
+        val b = if (s < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt(), (bmp.height * s).toInt(), true) else bmp
+        val f = File(dir, "$id.jpg")
+        FileOutputStream(f).use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return f.absolutePath
     }
 
     /** 같은 페이지를 두 번 찍었는지 확인할 때 쓰는 열쇠 */
