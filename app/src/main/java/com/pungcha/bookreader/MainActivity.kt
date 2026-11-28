@@ -137,14 +137,15 @@ class MainActivity : AppCompatActivity() {
     /** 🔊 목소리·속도: 휴대폰 음성 엔진을 켠 뒤 설정 창을 연다 */
     private fun openVoice() {
         val t = tts
-        if (t != null) { Voices.showDialog(this, t) {}; return }
+        val reopen: (Boolean) -> Unit = { changed -> if (changed) { tts?.shutdown(); tts = null; openVoice() } }
+        if (t != null) { Voices.showDialog(this, t, reopen); return }
         status.text = "목소리를 불러오는 중…"
-        tts = android.speech.tts.TextToSpeech(this) { s ->
+        tts = Voices.create(this) { s ->
             val engine = tts
             if (engine != null && s == android.speech.tts.TextToSpeech.SUCCESS) {
                 engine.setLanguage(java.util.Locale.KOREAN)
                 status.text = ""
-                Voices.showDialog(this, engine) {}
+                Voices.showDialog(this, engine, reopen)
             } else {
                 status.text = "휴대폰 음성 엔진을 찾지 못했어요."
                 tts = null

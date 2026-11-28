@@ -38,6 +38,7 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var prefs: SharedPreferences
     private var ready = false
     private var pendingPlay = false
+    private var reopenSettings = false
 
     private var pages: MutableList<Page> = mutableListOf()
     private var index = 0
@@ -99,7 +100,7 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         findViewById<MaterialButton>(R.id.faster).setOnClickListener { stepRate(+1) }
 
         showPage(index)
-        tts = TextToSpeech(this, this)
+        tts = Voices.create(this, this)
     }
 
     override fun onDestroy() {
@@ -132,6 +133,7 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts.setOnUtteranceProgressListener(listener)
         ready = true
         if (pendingPlay) { pendingPlay = false; play(0) }
+        if (reopenSettings) { reopenSettings = false; showSettings() }
     }
 
     private fun loadVoices() { koVoices = Voices.korean(tts) }
@@ -324,7 +326,15 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Toast.makeText(this, "음성 엔진을 준비하는 중이에요.", Toast.LENGTH_SHORT).show(); return
         }
         pause()
-        Voices.showDialog(this, tts) {
+        Voices.showDialog(this, tts) { changed ->
+            if (changed) {
+                // 엔진을 바꿨으면 음성을 새로 만들고 설정 창을 다시 연다
+                ready = false
+                tts.shutdown()
+                reopenSettings = true
+                tts = Voices.create(this, this)
+                return@showDialog
+            }
             loadVoices()
             speed.progress = ((rate() - 0.6f) / 0.05f).roundToInt().coerceIn(0, 18)
             updateSpeedLabel()

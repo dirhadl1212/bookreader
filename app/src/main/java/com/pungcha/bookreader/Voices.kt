@@ -23,6 +23,22 @@ object Voices {
 
     fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun rate(c: Context) = prefs(c).getFloat("rate", 0.95f)
+
+    /** 고른 음성 엔진 (삼성·구글 등). null = 휴대폰 기본 엔진 */
+    fun engine(c: Context): String? = prefs(c).getString("engine", null)
+
+    /** 고른 엔진으로 음성을 만든다 */
+    fun create(c: Context, l: TextToSpeech.OnInitListener): TextToSpeech =
+        engine(c)?.let { TextToSpeech(c, l, it) } ?: TextToSpeech(c, l)
+
+    private fun engineLabel(e: TextToSpeech.EngineInfo): String {
+        val n = e.name.lowercase(Locale.ROOT)
+        return when {
+            n.contains("samsung") -> "삼성 음성 엔진"
+            n.contains("google") -> "구글 음성 엔진"
+            else -> e.label ?: e.name
+        }
+    }
     fun setRate(c: Context, r: Float) {
         prefs(c).edit().putFloat("rate", ((r * 20).roundToInt() / 20f).coerceIn(0.6f, 1.5f)).apply()
     }
@@ -62,9 +78,11 @@ object Voices {
 
     /**
      * 목소리·속도 설정 창. tts는 이미 준비(onInit 성공)된 것을 넘긴다.
-     * onClose: 창을 닫을 때 (저장 여부와 상관없이)
+     * onClose(engineChanged): 창을 닫을 때. 엔진을 바꿨으면 true → 부른 쪽에서 음성을 새로 만들고 창을 다시 연다
      */
-    fun showDialog(a: Activity, tts: TextToSpeech, onClose: () -> Unit) {
+    fun showDialog(a: Activity, tts: TextToSpeech, onClose: (Boolean) -> Unit) {
+        var engineChanged = false
+        var dialog: AlertDialog? = null
         val vs = korean(tts)
         val d = a.resources.displayMetrics.density
         val pad = (20 * d).toInt()
@@ -72,7 +90,32 @@ object Voices {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, (8 * d).toInt(), pad, 0)
         }
-        box.addView(TextView(a).apply { text = "읽어 주는 목소리 (여자 목소리를 골라 주세요)"; textSize = 15f })
+        // 음성 엔진 고르기 (갤럭시는 '삼성 음성 엔진'이 더 자연스러운 경우가 많음)
+        val engines = try { tts.engines } catch (_: Exception) { emptyList() }
+        if (engines.size > 1) {
+            box.addView(TextView(a).apply { text = "음성 엔진 (바꾸면 목소리 목록이 새로 나와요)"; textSize = 15f })
+            val es = Spinner(a)
+            es.adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, engines.map { engineLabel(it) })
+            val curEngine = try { tts.defaultEngine } catch (_: Exception) { null }
+            val now = engine(a) ?: curEngine
+            val ei = engines.indexOfFirst { it.name == now }
+            if (ei >= 0) es.setSelection(ei)
+            es.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                var first = true
+                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+                    if (first) { first = false; return } // 창이 열릴 때 자동으로 한 번 불리는 것은 무시
+                    val chosen = engines[pos].name
+                    if (chosen != now) {
+                        prefs(a).edit().putString("engine", chosen).remove("voice").apply()
+                        engineChanged = true
+                        dialog?.dismiss()
+                    }
+                }
+                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+            }
+            box.addView(es)
+        }
+        box.addView(TextView(a).apply { text = "읽어 주는 목소리 (여자 목소리를 골라 주세요)"; textSize = 15f; setPadding(0, (10 * d).toInt(), 0, 0) })
         val spinner = Spinner(a)
         spinner.adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, labels(vs).ifEmpty { listOf("기본 목소리") })
         val sel = vs.indexOfFirst { it.name == narrator(a, vs)?.name }
@@ -111,7 +154,7 @@ object Voices {
             setPadding(0, (8 * d).toInt(), 0, 0)
         })
 
-        AlertDialog.Builder(a)
+        dialog = AlertDialog.Builder(a)
             .setTitle("🔊 목소리·속도")
             .setView(ScrollView(a).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
@@ -124,7 +167,7 @@ object Voices {
                 try { a.startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (_: Exception) {}
             }
             .setNegativeButton("취소", null)
-            .setOnDismissListener { tts.stop(); onClose() }
+            .setOnDismissListener { tts.stop(); onClose(engineChanged) }
             .show()
     }
 }
