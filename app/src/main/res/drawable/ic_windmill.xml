@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 언덕 위 풍차 아이콘 (108dp 안전 영역 기준) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#E3A92C" android:pathData="M0,80 Q30,66 60,74 T108,70 L108,108 L0,108 Z" />
+    <path android:fillColor="#F4C84A" android:pathData="M0,90 Q40,82 70,88 T108,86 L108,108 L0,108 Z" />
+    <path android:fillColor="#FBF3E2" android:strokeColor="#6B4A2B" android:strokeWidth="1.5"
+        android:pathData="M46,84 L49,52 L59,52 L62,84 Z" />
+    <path android:fillColor="#E2452F" android:pathData="M47,53 L54,44 L61,53 Z" />
+    <path android:fillColor="#FFFAF0" android:strokeColor="#6B4A2B" android:strokeWidth="1.5"
+        android:pathData="M52,26 L56,26 L56,50 L52,50 Z M52,50 L56,50 L56,74 L52,74 Z M30,48 L54,48 L54,52 L30,52 Z M54,48 L78,48 L78,52 L54,52 Z" />
+    <path android:fillColor="#6B4A2B" android:pathData="M54,50 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+</vector>

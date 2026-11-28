@@ -1,0 +1,298 @@
+package com.pungcha.bookreader
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.text.InputType
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.snackbar.Snackbar
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    private val pages = mutableListOf<Page>()
+    private lateinit var adapter: PageAdapter
+    private lateinit var status: TextView
+    private lateinit var list: ListView
+    private lateinit var empty: TextView
+    private val worker = Executors.newSingleThreadExecutor()
+    private var cameraUri: Uri? = null
+    private var busy = false
+
+    private val takePicture =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val uri = cameraUri
+            if (ok && uri != null) process(listOf(uri), fromCamera = true, openAfter = false)
+        }
+
+    private val pickImages =
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris ->
+            if (uris.isNotEmpty()) process(uris, fromCamera = false, openAfter = false)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        cameraUri = savedInstanceState?.getString("cameraUri")?.let(Uri::parse)
+
+        status = findViewById(R.id.status)
+        list = findViewById(R.id.list)
+        empty = findViewById(R.id.empty)
+        adapter = PageAdapter()
+        list.adapter = adapter
+        list.setOnItemClickListener { _, _, pos, _ -> openReader(pos, autoplay = false) }
+        list.setOnItemLongClickListener { _, _, pos, _ -> showOptions(pos); true }
+
+        findViewById<MaterialButton>(R.id.btnCamera).setOnClickListener { openCamera() }
+        findViewById<MaterialButton>(R.id.btnGallery).setOnClickListener {
+            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+
+        status.text = "버전 ${Updater.currentName(this)} · " + status.text
+        Updater.checkOnStart(this)
+
+        // 갤러리에서 공유하거나 '다른 앱으로 열기'로 들어온 사진 (화면 회전 때 두 번 처리하지 않도록)
+        if (savedInstanceState == null) handleShared(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShared(intent)
+    }
+
+    private fun handleShared(i: Intent?) {
+        if (i == null) return
+        val uris = mutableListOf<Uri>()
+        when (i.action) {
+            Intent.ACTION_SEND -> streamUri(i)?.let { uris.add(it) }
+            Intent.ACTION_SEND_MULTIPLE -> uris.addAll(streamUris(i))
+            Intent.ACTION_VIEW -> i.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) return
+        reload()
+        process(uris, fromCamera = false, openAfter = true)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamUri(i: Intent): Uri? =
+        if (android.os.Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else i.getParcelableExtra(Intent.EXTRA_STREAM)
+
+    @Suppress("DEPRECATION")
+    private fun streamUris(i: Intent): List<Uri> =
+        (if (android.os.Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList()
+
+    override fun onResume() {
+        super.onResume()
+        if (!busy) reload()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        cameraUri?.let { outState.putString("cameraUri", it.toString()) }
+    }
+
+    private fun reload() {
+        pages.clear()
+        pages.addAll(PageStore.load(this))
+        refresh()
+    }
+
+    private fun refresh() {
+        adapter.notifyDataSetChanged()
+        val none = pages.isEmpty()
+        empty.visibility = if (none) View.VISIBLE else View.GONE
+        list.visibility = if (none) View.GONE else View.VISIBLE
+    }
+
+    private fun openCamera() {
+        if (busy) return
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "shot_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+        cameraUri = uri
+        takePicture.launch(uri)
+    }
+
+    private fun openReader(pos: Int, autoplay: Boolean) {
+        startActivity(
+            Intent(this, ReaderActivity::class.java)
+                .putExtra("index", pos)
+                .putExtra("autoplay", autoplay)
+        )
+    }
+
+    /** 사진에서 글자를 읽어 페이지로 저장 (휴대폰 안에서 처리) */
+    private fun process(uris: List<Uri>, fromCamera: Boolean, openAfter: Boolean) {
+        if (busy) return
+        busy = true
+        status.text = "글자 읽는 중… 0 / ${uris.size}장"
+        worker.execute {
+            var added = 0
+            var dup = 0
+            var fail = 0
+            var firstKey: String? = null
+            uris.forEachIndexed { n, uri ->
+                runOnUiThread { status.text = "글자 읽는 중… ${n + 1} / ${uris.size}장" }
+                try {
+                    val r = Ocr.read(this, uri)
+                    if (r.text.count { it in '가'..'힣' } < 5) {
+                        fail++
+                    } else {
+                        val id = UUID.randomUUID().toString().take(12)
+                        val thumb = PageStore.saveThumb(this, id, r.bitmap)
+                        val page = Page(
+                            id = id,
+                            title = makeTitle(r.text),
+                            page = r.page,
+                            text = r.text,
+                            image = thumb,
+                            added = System.currentTimeMillis() + n,
+                        )
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        runOnUiThread {
+                            val k = PageStore.key(page.text)
+                            if (firstKey == null) firstKey = k
+                            if (pages.any { PageStore.key(it.text) == k }) {
+                                PageStore.deleteThumb(page); dup++
+                            } else {
+                                pages.add(page)
+                                PageStore.sort(pages)
+                                PageStore.save(this, pages)
+                                refresh()
+                                added++
+                            }
+                            latch.countDown()
+                        }
+                        latch.await()
+                    }
+                } catch (e: Exception) {
+                    fail++
+                }
+            }
+            runOnUiThread {
+                busy = false
+                val msg = buildString {
+                    append("${added}장을 읽었어요.")
+                    if (dup > 0) append(" 이미 있는 페이지 ${dup}장은 뺐어요.")
+                    if (fail > 0) append(" ${fail}장은 글자를 찾지 못했어요. 밝은 곳에서 다시 찍어 주세요.")
+                }
+                status.text = msg
+                // 공유로 들어온 사진은 바로 읽어 주기 시작 (이미 있던 페이지여도 그 페이지부터)
+                if (openAfter && firstKey != null) {
+                    val idx = pages.indexOfFirst { PageStore.key(it.text) == firstKey }
+                    if (idx >= 0) openReader(idx, autoplay = true)
+                }
+                if (fromCamera && added > 0) {
+                    Snackbar.make(list, "다음 페이지도 찍을까요?", Snackbar.LENGTH_LONG)
+                        .setAction("📷 찍기") { openCamera() }
+                        .show()
+                }
+            }
+        }
+    }
+
+    /** 페이지 첫 문장으로 짧은 제목을 만든다 (길게 눌러 바꿀 수 있음) */
+    private fun makeTitle(text: String): String {
+        val first = text.split(Regex("(?<=[.!?])\\s")).firstOrNull() ?: text
+        val clean = first.replace(Regex("[“”\"]"), "").trim()
+        return if (clean.length > 20) clean.take(20) + "…" else clean
+    }
+
+    private fun showOptions(pos: Int) {
+        val p = pages.getOrNull(pos) ?: return
+        AlertDialog.Builder(this)
+            .setTitle(p.title)
+            .setItems(arrayOf("✏️ 제목·쪽 번호·글자 고치기", "🗑 이 페이지 지우기")) { _, which ->
+                if (which == 0) editPage(p) else confirmDelete(p)
+            }
+            .show()
+    }
+
+    private fun editPage(p: Page) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        fun field(hint: String, value: String, multi: Boolean): EditText = EditText(this).apply {
+            this.hint = hint
+            setText(value)
+            if (multi) {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                minLines = 6
+                maxLines = 14
+            } else {
+                inputType = InputType.TYPE_CLASS_TEXT
+            }
+            box.addView(this)
+        }
+        val title = field("제목", p.title, false)
+        val page = field("쪽 번호 (예: 43쪽)", p.page, false)
+        val text = field("페이지 글 (잘못 읽힌 글자를 고쳐 주세요)", p.text, true)
+        AlertDialog.Builder(this)
+            .setTitle("페이지 고치기")
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("저장") { _, _ ->
+                p.title = title.text.toString().trim().ifEmpty { p.title }
+                p.page = page.text.toString().trim()
+                p.text = text.text.toString().trim().ifEmpty { p.text }
+                PageStore.sort(pages)
+                PageStore.save(this, pages)
+                refresh()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun confirmDelete(p: Page) {
+        AlertDialog.Builder(this)
+            .setMessage("‘${p.title}’ 페이지를 지울까요?")
+            .setPositiveButton("지우기") { _, _ ->
+                pages.remove(p)
+                PageStore.deleteThumb(p)
+                PageStore.save(this, pages)
+                refresh()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    inner class PageAdapter : BaseAdapter() {
+        private val cache = HashMap<String, Bitmap?>()
+        override fun getCount() = pages.size
+        override fun getItem(position: Int) = pages[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = convertView ?: layoutInflater.inflate(R.layout.item_page, parent, false)
+            val p = pages[position]
+            v.findViewById<TextView>(R.id.title).text = "${position + 1}. ${p.title}"
+            v.findViewById<TextView>(R.id.page).text = p.page.ifEmpty { "쪽 번호가 안 보여요" }
+            val img = v.findViewById<ImageView>(R.id.thumb)
+            img.setImageBitmap(cache.getOrPut(p.image) { BitmapFactory.decodeFile(p.image) })
+            v.findViewById<MaterialButton>(R.id.play).setOnClickListener { openReader(position, autoplay = true) }
+            return v
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<resources>
+    <color name="ink">#F3ECDF</color>
+    <color name="mute">#B8AB98</color>
+    <color name="paper">#15121F</color>
+    <color name="card">#211C31</color>
+    <color name="line">#352D4D</color>
+    <color name="highlight">#4A3D1C</color>
+    <color name="quote">#BCD9FF</color>
+    <color name="sky">#231D42</color>
+    <color name="wheat">#3A2F63</color>
+</resources>

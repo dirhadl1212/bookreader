@@ -1,0 +1,9 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+# 서명 키는 GitHub 비밀값(secrets)으로만 보관
+app/bookreader.jks

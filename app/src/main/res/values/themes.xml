@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.BookReader" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/red</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">@color/wheat</item>
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/sky</item>
+    </style>
+</resources>
