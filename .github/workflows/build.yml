@@ -38,4 +38,4 @@ jobs:
         run: |
           NOTES="$(git log -1 --pretty=%B)"
           gh release create "v${VERSION_CODE}" bookreader.apk \
-            --title "책 읽어 주는 풍차 ${VERSION_NAME}" --notes "$NOTES" --latest
+            --title "단이의 이야기 단짝 ${VERSION_NAME}" --notes "$NOTES" --latest
