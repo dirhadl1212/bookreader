@@ -61,6 +61,10 @@ class MainActivity : AppCompatActivity() {
         list.setOnItemLongClickListener { _, _, pos, _ -> showOptions(pos); true }
 
         findViewById<MaterialButton>(R.id.btnCamera).setOnClickListener { openCamera() }
+        findViewById<MaterialButton>(R.id.btnOrder).apply {
+            setOnClickListener { if (apiKey().isEmpty()) askKey { runOrder(null) } else runOrder(null) }
+            setOnLongClickListener { askKey(null); true }
+        }
         findViewById<MaterialButton>(R.id.btnGallery).setOnClickListener {
             pickImages.launch("image/*")
         }
@@ -202,10 +206,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 status.text = msg
                 // 공유로 들어온 사진은 바로 읽어 주기 시작 (이미 있던 페이지여도 그 페이지부터)
-                if (openAfter && firstKey != null) {
-                    val idx = pages.indexOfFirst { PageStore.key(it.text) == firstKey }
-                    if (idx >= 0) openReader(idx, autoplay = true)
+                val openNow = {
+                    if (openAfter && firstKey != null) {
+                        val idx = pages.indexOfFirst { PageStore.key(it.text) == firstKey }
+                        if (idx >= 0) openReader(idx, autoplay = true)
+                    }
                 }
+                // API 키가 있으면 새 페이지가 들어올 때마다 이야기 순서로 자동 정리
+                if (added > 0 && pages.size >= 2 && apiKey().isNotEmpty()) runOrder(openNow) else openNow()
                 if (fromCamera && added > 0) {
                     Snackbar.make(list, "다음 페이지도 찍을까요?", Snackbar.LENGTH_LONG)
                         .setAction("📷 찍기") { openCamera() }
@@ -226,10 +234,90 @@ class MainActivity : AppCompatActivity() {
         val p = pages.getOrNull(pos) ?: return
         AlertDialog.Builder(this)
             .setTitle(p.title)
-            .setItems(arrayOf("✏️ 제목·쪽 번호·글자 고치기", "🗑 이 페이지 지우기")) { _, which ->
-                if (which == 0) editPage(p) else confirmDelete(p)
+            .setItems(arrayOf("⬆ 위로 옮기기", "⬇ 아래로 옮기기", "✏️ 제목·쪽 번호·글자 고치기", "🗑 이 페이지 지우기")) { _, which ->
+                when (which) {
+                    0 -> move(pos, -1)
+                    1 -> move(pos, +1)
+                    2 -> editPage(p)
+                    else -> confirmDelete(p)
+                }
             }
             .show()
+    }
+
+    private fun move(pos: Int, dir: Int) {
+        val to = pos + dir
+        if (to < 0 || to >= pages.size) return
+        PageStore.fixOrder(pages)
+        val a = pages[pos]; val b = pages[to]
+        val t = a.seq; a.seq = b.seq; b.seq = t
+        PageStore.sort(pages)
+        PageStore.save(this, pages)
+        refresh()
+        list.setSelection(maxOf(0, to - 1))
+    }
+
+    private fun apiKey(): String =
+        getSharedPreferences("settings", MODE_PRIVATE).getString("apiKey", "")?.trim().orEmpty()
+
+    /** Anthropic API 키를 휴대폰 안에만 저장 (다른 곳으로 보내지 않음, Claude 요청에만 사용) */
+    private fun askKey(then: (() -> Unit)?) {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val input = EditText(this).apply {
+            hint = "sk-ant-로 시작하는 키를 붙여 넣으세요"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setText(apiKey())
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "페이지 글을 Claude에게 보내 이야기 순서를 맞춰요. 사진은 보내지 않아요.\n키는 이 휴대폰 안에만 저장돼요. (버튼을 길게 누르면 키를 바꿀 수 있어요)"
+                textSize = 14f
+            })
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Anthropic API 키")
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val k = input.text.toString().trim()
+                getSharedPreferences("settings", MODE_PRIVATE).edit().putString("apiKey", k).apply()
+                if (k.isNotEmpty()) then?.invoke()
+            }
+            .setNeutralButton("키 지우기") { _, _ ->
+                getSharedPreferences("settings", MODE_PRIVATE).edit().remove("apiKey").apply()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    /** Claude에게 이야기 순서를 물어 정리. 끝나면 after 실행 */
+    private fun runOrder(after: (() -> Unit)?) {
+        if (busy) return
+        if (pages.size < 2) { after?.invoke(); return }
+        val key = apiKey()
+        if (key.isEmpty()) { after?.invoke(); return }
+        busy = true
+        status.text = "🔀 Claude가 내용을 읽고 이야기 순서를 맞추는 중…"
+        val snapshot = pages.toList()
+        worker.execute {
+            val result = try { Result.success(Orderer.order(key, snapshot)) } catch (e: Exception) { Result.failure(e) }
+            runOnUiThread {
+                busy = false
+                result.onSuccess { ids ->
+                    val idx = ids.withIndex().associate { it.value to it.index }
+                    pages.forEach { it.seq = idx[it.id] ?: (ids.size + pages.indexOf(it)) }
+                    PageStore.sort(pages)
+                    PageStore.save(this, pages)
+                    refresh()
+                    status.text = "이야기 순서대로 정리했어요. 틀린 곳은 길게 눌러 옮길 수 있어요."
+                }.onFailure { e ->
+                    status.text = (e as? Orderer.OrderError)?.message ?: "순서를 정하지 못했어요. 다시 눌러 주세요."
+                }
+                after?.invoke()
+            }
+        }
     }
 
     private fun editPage(p: Page) {

@@ -17,6 +17,8 @@ data class Page(
     val added: Long,
     /** 사진을 찍은 시각 (책을 앞에서부터 찍으므로 순서를 정하는 데 씀) */
     val taken: Long = added,
+    /** 정해진 순서 (Claude 정리나 손으로 옮긴 결과). -1 = 아직 없음 */
+    var seq: Int = -1,
 ) {
     fun pageNumber(): Int? = Regex("\\d+").find(page)?.value?.toIntOrNull()
 }
@@ -42,6 +44,7 @@ object PageStore {
                         image = o.optString("image"),
                         added = o.optLong("added"),
                         taken = o.optLong("taken", o.optLong("added")),
+                        seq = o.optInt("seq", -1),
                     )
                 )
             }
@@ -58,7 +61,7 @@ object PageStore {
             arr.put(
                 JSONObject()
                     .put("id", it.id).put("title", it.title).put("page", it.page)
-                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken)
+                    .put("text", it.text).put("image", it.image).put("added", it.added).put("taken", it.taken).put("seq", it.seq)
             )
         }
         val tmp = File(ctx.filesDir, "$FILE.tmp")
@@ -94,7 +97,15 @@ object PageStore {
             }
         }
         pages.sortWith(compareBy<Page>({ est[it.id] ?: 0.0 }, { it.taken }, { it.added }))
+        // 순서가 정해진 페이지가 있으면 그 순서를 따르고, 새로 들어온 페이지는 뒤에 둔다
+        if (pages.any { it.seq >= 0 }) {
+            val pos = pages.mapIndexed { i, p -> p.id to i }.toMap()
+            pages.sortWith(compareBy<Page> { if (it.seq >= 0) it.seq else 100_000 + (pos[it.id] ?: 0) })
+        }
     }
+
+    /** 지금 보이는 순서를 '정해진 순서'로 고정 */
+    fun fixOrder(pages: List<Page>) { pages.forEachIndexed { i, p -> p.seq = i } }
 
     fun saveThumb(ctx: Context, id: String, bmp: Bitmap): String {
         val dir = File(ctx.filesDir, "thumbs").apply { mkdirs() }

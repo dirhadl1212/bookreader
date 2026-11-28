@@ -83,7 +83,18 @@
         android:paddingBottom="8dp"
         android:textColor="@color/mute"
         android:textSize="15sp"
-        android:text="페이지를 찍으면 아래에 차례대로 쌓여요. 길게 누르면 고치거나 지울 수 있어요." />
+        android:text="페이지를 찍으면 아래에 차례대로 쌓여요. 길게 누르면 옮기거나 고치거나 지울 수 있어요." />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnOrder"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:text="🔀 내용 보고 이야기 순서로 정리"
+        android:textSize="16sp" />
 
     <ListView
         android:id="@+id/list"
