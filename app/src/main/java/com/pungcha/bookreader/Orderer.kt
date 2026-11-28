@@ -18,6 +18,7 @@ object Orderer {
 
     /** 이야기 순서대로 정렬된 페이지 id 목록을 돌려준다 */
     fun order(apiKey: String, pages: List<Page>): List<String> {
+        val ids = pages.map { it.id }
         val list = JSONArray()
         pages.forEach { p ->
             list.put(JSONObject().put("id", p.id).put("쪽번호", p.page).put("글", p.text.take(900)))
@@ -27,7 +28,8 @@ object Orderer {
             페이지 순서는 뒤섞여 있어. 이야기 흐름(일어난 일의 순서, 앞 페이지 끝 문장이 다음 페이지로 이어지는 곳,
             따옴표가 열리고 닫히는 곳, 보이는 쪽 번호)을 보고 책의 원래 순서를 정해 줘.
             작품 해설이나 '이 책이 전하는 이야기' 같은 페이지는 맨 뒤에 둬.
-            모든 id를 한 번씩만 써서 JSON으로만 답해: {"order":["id", ...]}
+            설명 없이, 모든 id를 한 번씩만 써서 아래 모양의 JSON 한 줄로만 답해:
+            {"order":["id", "id", ...]}
 
             페이지들:
             $list
@@ -36,8 +38,10 @@ object Orderer {
         var last: OrderError? = null
         for (model in MODELS) {
             try {
-                val ids = ask(apiKey, model, prompt)
-                return complete(ids, pages)
+                val reply = ask(apiKey, model, prompt)
+                val found = pickIds(reply, ids)
+                if (found.size < (ids.size + 1) / 2) throw OrderError("Claude의 답에서 순서를 찾지 못했어요. 다시 눌러 주세요.")
+                return complete(found, pages)
             } catch (e: ModelMissing) {
                 continue
             } catch (e: OrderError) {
@@ -49,7 +53,17 @@ object Orderer {
 
     private class ModelMissing : Exception()
 
-    private fun ask(apiKey: String, model: String, prompt: String): List<String> {
+    /**
+     * 답에서 순서를 뽑는다. Claude가 앞뒤에 설명을 붙이거나 모양이 조금 달라도 되도록,
+     * "order" 목록이 있으면 그 안에서, 없으면 답 전체에서 페이지 id가 나온 순서대로 고른다.
+     */
+    private fun pickIds(reply: String, ids: List<String>): List<String> {
+        val area = Regex("\"order\"\\s*:\\s*\\[([\\s\\S]*?)\\]").find(reply)?.groupValues?.get(1) ?: reply
+        val hits = ids.mapNotNull { id -> area.indexOf(id).takeIf { it >= 0 }?.let { it to id } }
+        return hits.sortedBy { it.first }.map { it.second }
+    }
+
+    private fun ask(apiKey: String, model: String, prompt: String): String {
         val body = JSONObject()
             .put("model", model)
             .put("max_tokens", 2048)
@@ -80,10 +94,7 @@ object Orderer {
             val reply = JSONObject(text).getJSONArray("content")
             val sb = StringBuilder()
             for (i in 0 until reply.length()) sb.append(reply.getJSONObject(i).optString("text"))
-            val s = sb.toString()
-            val json = s.substring(s.indexOf('{').coerceAtLeast(0), (s.lastIndexOf('}') + 1).coerceAtLeast(0))
-            val arr = JSONObject(json).getJSONArray("order")
-            return (0 until arr.length()).map { arr.getString(it) }
+            return sb.toString()
         } catch (e: OrderError) {
             throw e
         } catch (e: ModelMissing) {
@@ -91,7 +102,7 @@ object Orderer {
         } catch (e: java.io.IOException) {
             throw OrderError("인터넷에 연결되지 않았어요.")
         } catch (e: Exception) {
-            throw OrderError("Claude의 답을 읽지 못했어요. 다시 눌러 주세요.")
+            throw OrderError("Claude의 답을 읽지 못했어요. 다시 눌러 주세요. (${e.javaClass.simpleName}: ${e.message?.take(60)})")
         } finally {
             c.disconnect()
         }
