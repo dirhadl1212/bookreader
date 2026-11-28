@@ -125,6 +125,17 @@
         android:text="🔀 내용 보고 이야기 순서로 정리"
         android:textSize="16sp" />
 
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnRetry"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:visibility="gone"
+        android:text="🔍 확인 전 페이지 다시 대조하기"
+        android:textSize="16sp" />
+
     <ListView
         android:id="@+id/list"
         android:layout_width="match_parent"

@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnCamera).setOnClickListener { openCamera() }
         findViewById<MaterialButton>(R.id.btnBook).setOnClickListener { if (!busy) openBooks() }
         findViewById<MaterialButton>(R.id.btnVoice).setOnClickListener { openVoice() }
+        findViewById<MaterialButton>(R.id.btnRetry).setOnClickListener { retryAll() }
         findViewById<MaterialButton>(R.id.btnOrder).apply {
             setOnClickListener { if (apiKey().isEmpty()) askKey { runOrder(null) } else runOrder(null) }
             setOnLongClickListener { askKey(null); true }
@@ -195,6 +196,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun refresh() {
         adapter.notifyDataSetChanged()
+        // 대조 못 한 페이지(원본 사진이 있는 것)가 있으면 '다시 대조' 버튼을 보여 준다
+        val waiting = pages.count { !it.verified && it.photo.isNotEmpty() && File(it.photo).exists() }
+        findViewById<MaterialButton>(R.id.btnRetry).apply {
+            visibility = if (waiting > 0) View.VISIBLE else View.GONE
+            text = "🔍 확인 전 ${waiting}쪽 다시 대조하기"
+        }
         val none = pages.isEmpty()
         empty.visibility = if (none) View.VISIBLE else View.GONE
         list.visibility = if (none) View.GONE else View.VISIBLE
@@ -341,6 +348,49 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .show()
+    }
+
+    /** 확인 전 페이지를 모두 차례로 다시 대조 (중간에 멈췄어도 남은 것만 이어서) */
+    private fun retryAll() {
+        if (busy) return
+        val key = apiKey()
+        if (key.isEmpty()) { askKey { retryAll() }; return }
+        val todo = pages.filter { !it.verified && it.photo.isNotEmpty() && File(it.photo).exists() }
+        if (todo.isEmpty()) return
+        busy = true
+        worker.execute {
+            var ok = 0
+            var err: String? = null
+            for ((i, p) in todo.withIndex()) {
+                runOnUiThread { status.text = "사진과 글자 대조하는 중… ${i + 1} / ${todo.size}쪽" }
+                try {
+                    val v = Verifier.verify(key, BitmapFactory.decodeFile(p.photo), p.text)
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    runOnUiThread {
+                        p.text = v.text
+                        if (v.page.isNotEmpty()) p.page = v.page
+                        p.verified = true
+                        PageStore.saveBook(this, book, pages)
+                        refresh()
+                        latch.countDown()
+                    }
+                    latch.await()
+                    ok++
+                } catch (e: Exception) {
+                    err = e.message
+                    // 키·잔액·인터넷 문제면 더 해도 같으니 멈춘다
+                    if (e is Verifier.VerifyError && (err?.contains("키") == true || err?.contains("크레딧") == true || err?.contains("인터넷") == true)) break
+                }
+            }
+            runOnUiThread {
+                busy = false
+                PageStore.sort(pages)
+                refresh()
+                val left = todo.size - ok
+                status.text = if (left == 0) "${ok}쪽 모두 사진과 대조했어요." else "${ok}쪽 대조했어요. ${left}쪽은 못 했어요: $err (버튼을 다시 누르면 남은 것만 이어서 해요)"
+                if (ok > 0) runOrder(null)
+            }
+        }
     }
 
     /** 보관해 둔 원본 사진으로 다시 대조 */
