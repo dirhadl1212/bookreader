@@ -47,3 +47,8 @@
 - GitHub `main`에 코드가 올라가면 GitHub Actions가 APK를 만들어 **릴리스**로 올립니다.
 - 휴대폰 앱은 켤 때마다 최신 릴리스를 확인하고, 새 버전이 있으면 "업데이트" 창을 띄웁니다.
 - 처음 한 번만 '이 출처 허용'을 켜 주면, 그다음부터는 업데이트 → 설치만 누르면 됩니다.
+
+## 자연스러운 목소리 (Supertonic)
+
+- 🔊 목소리·속도 → '자연스러운 목소리'를 고르고 한 번 내려받으면(약 400MB) 휴대폰 안에서 목소리를 만듭니다.
+- 모델: [Supertone Supertonic 3](https://huggingface.co/supertone-oss-archive/supertonic-3) (OpenRAIL-M), 추론 코드는 공식 예제(MIT)를 옮겨 왔습니다.

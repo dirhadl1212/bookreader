@@ -73,6 +73,10 @@ object Voices {
         }
     }
 
+    /** 자연스러운 목소리(Supertonic)를 쓰는지 */
+    fun useSupertonic(c: Context) = prefs(c).getString("mode", "phone") == "supertonic"
+    fun stVoice(c: Context) = prefs(c).getString("st_voice", "F1") ?: "F1"
+
     fun narrator(c: Context, vs: List<Voice>): Voice? =
         vs.firstOrNull { it.name == prefs(c).getString("voice", null) } ?: vs.firstOrNull()
 
@@ -90,8 +94,52 @@ object Voices {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, (8 * d).toInt(), pad, 0)
         }
+        // 목소리 종류: 휴대폰 목소리 / 자연스러운 목소리(Supertonic)
+        val st = useSupertonic(a)
+        box.addView(TextView(a).apply { text = "목소리 종류"; textSize = 15f })
+        val modeGroup = android.widget.RadioGroup(a)
+        val rbPhone = android.widget.RadioButton(a).apply { id = android.view.View.generateViewId(); text = "휴대폰 목소리 (기본)" }
+        val rbSt = android.widget.RadioButton(a).apply { id = android.view.View.generateViewId(); text = "자연스러운 목소리 (Supertonic, 처음 한 번 약 400MB 내려받기)" }
+        modeGroup.addView(rbPhone); modeGroup.addView(rbSt)
+        modeGroup.check(if (st) rbSt.id else rbPhone.id)
+        modeGroup.setOnCheckedChangeListener { _, id ->
+            val want = if (id == rbSt.id) "supertonic" else "phone"
+            if ((want == "supertonic") != st) {
+                prefs(a).edit().putString("mode", want).apply()
+                engineChanged = true // 창을 새로 열어 그 종류의 설정을 보여 준다
+                dialog?.dismiss()
+            }
+        }
+        box.addView(modeGroup)
+
+        // 자연스러운 목소리: 내려받기 상태
+        var stStatus: TextView? = null
+        if (st) {
+            val stLabel = TextView(a).apply { textSize = 14f; setPadding(0, (6 * d).toInt(), 0, 0) }
+            stStatus = stLabel
+            box.addView(stLabel)
+            val dl = MaterialButton(a)
+            fun refreshSt() {
+                val ready = Supertonic.isReady(a)
+                stLabel.text = if (ready) "✓ 자연스러운 목소리 준비 완료 (휴대폰 안에서 만들어요, 인터넷 필요 없음)"
+                    else "아직 내려받지 않았어요. 와이파이에서 내려받아 주세요 (약 400MB, 한 번만)."
+                dl.text = if (ready) "🗑 내려받은 목소리 지우기" else "⬇ 자연스러운 목소리 내려받기"
+            }
+            refreshSt()
+            dl.setOnClickListener {
+                if (Supertonic.isReady(a)) {
+                    AlertDialog.Builder(a).setMessage("내려받은 목소리(약 400MB)를 지울까요? 다시 쓰려면 또 내려받아야 해요.")
+                        .setPositiveButton("지우기") { _, _ -> Supertonic.delete(a); refreshSt() }
+                        .setNegativeButton("취소", null).show()
+                } else {
+                    downloadDialog(a) { refreshSt() }
+                }
+            }
+            box.addView(dl)
+        }
+
         // 음성 엔진 고르기 (갤럭시는 '삼성 음성 엔진'이 더 자연스러운 경우가 많음)
-        val engines = try { tts.engines } catch (_: Exception) { emptyList() }
+        val engines = if (st) emptyList() else try { tts.engines } catch (_: Exception) { emptyList() }
         if (engines.size > 1) {
             box.addView(TextView(a).apply { text = "음성 엔진 (바꾸면 목소리 목록이 새로 나와요)"; textSize = 15f })
             val es = Spinner(a)
@@ -117,9 +165,14 @@ object Voices {
         }
         box.addView(TextView(a).apply { text = "읽어 주는 목소리 (여자 목소리를 골라 주세요)"; textSize = 15f; setPadding(0, (10 * d).toInt(), 0, 0) })
         val spinner = Spinner(a)
-        spinner.adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, labels(vs).ifEmpty { listOf("기본 목소리") })
-        val sel = vs.indexOfFirst { it.name == narrator(a, vs)?.name }
-        if (sel >= 0) spinner.setSelection(sel)
+        if (st) {
+            spinner.adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, Supertonic.VOICES.map { Supertonic.voiceLabel(it) })
+            spinner.setSelection(Supertonic.VOICES.indexOf(stVoice(a)).coerceAtLeast(0))
+        } else {
+            spinner.adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, labels(vs).ifEmpty { listOf("기본 목소리") })
+            val sel = vs.indexOfFirst { it.name == narrator(a, vs)?.name }
+            if (sel >= 0) spinner.setSelection(sel)
+        }
         box.addView(spinner)
 
         // 속도
@@ -137,10 +190,39 @@ object Voices {
         box.addView(speedLabel); box.addView(bar)
 
         val test = MaterialButton(a).apply { text = "🔊 이 목소리·속도로 들어 보기" }
+        val sample = "안녕하세요. 지금부터 책을 읽어 줄게요. 이 목소리 어때요?"
         test.setOnClickListener {
+            if (st) {
+                if (!Supertonic.isReady(a)) { stStatus?.text = "먼저 자연스러운 목소리를 내려받아 주세요."; return@setOnClickListener }
+                val v = Supertonic.VOICES[spinner.selectedItemPosition]
+                val speed = (r * 1.05f).coerceIn(0.7f, 1.7f)
+                test.isEnabled = false
+                stStatus?.text = if (Supertonic.loaded) "목소리 만드는 중…" else "목소리 준비 중… (처음 한 번은 조금 걸려요)"
+                Thread {
+                    val res = try {
+                        val wav = Supertonic.synth(a.applicationContext, sample, v, speed)
+                        val f = java.io.File(a.cacheDir, "voice_test.wav")
+                        Supertonic.writeWav(f, wav)
+                        Result.success(f)
+                    } catch (e: Throwable) { Result.failure(e) }
+                    a.runOnUiThread {
+                        test.isEnabled = true
+                        res.onSuccess { f ->
+                            stStatus?.text = "✓ 자연스러운 목소리 준비 완료"
+                            try {
+                                val mp = android.media.MediaPlayer()
+                                mp.setDataSource(f.path)
+                                mp.setOnCompletionListener { it.release() }
+                                mp.prepare(); mp.start()
+                            } catch (_: Exception) {}
+                        }.onFailure { e -> stStatus?.text = "목소리를 만들지 못했어요: ${e.message}" }
+                    }
+                }.start()
+                return@setOnClickListener
+            }
             vs.getOrNull(spinner.selectedItemPosition)?.let { tts.setVoice(it) }
             tts.setPitch(1.0f); tts.setSpeechRate(r)
-            tts.speak("안녕하세요. 지금부터 책을 읽어 줄게요. 이 목소리 어때요?", TextToSpeech.QUEUE_FLUSH, null, "test")
+            tts.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "test")
         }
         box.addView(test)
 
@@ -149,7 +231,8 @@ object Voices {
         val auto = CheckBox(a).apply { text = "한 페이지가 끝나면 다음 페이지 이어 읽기"; isChecked = p.getBoolean("auto", true) }
         box.addView(act); box.addView(auto)
         box.addView(TextView(a).apply {
-            text = "목소리가 적거나 어색하면 ‘음성 설정 열기’에서 Google 음성 서비스를 고르고 한국어 음성 데이터를 받아 주세요."
+            text = if (st) "자연스러운 목소리는 문장마다 휴대폰이 직접 소리를 만들어서, 처음 읽을 때 조금 기다릴 수 있어요. 한 번 만든 소리는 저장돼서 다시 들을 땐 바로 나와요."
+                else "목소리가 적거나 어색하면 ‘음성 설정 열기’에서 Google 음성 서비스를 고르고 한국어 음성 데이터를 받아 주세요."
             textSize = 13f
             setPadding(0, (8 * d).toInt(), 0, 0)
         })
@@ -159,7 +242,8 @@ object Voices {
             .setView(ScrollView(a).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
                 val e = p.edit()
-                vs.getOrNull(spinner.selectedItemPosition)?.let { e.putString("voice", it.name) }
+                if (st) e.putString("st_voice", Supertonic.VOICES[spinner.selectedItemPosition])
+                else vs.getOrNull(spinner.selectedItemPosition)?.let { e.putString("voice", it.name) }
                 e.putBoolean("act", act.isChecked).putBoolean("auto", auto.isChecked).apply()
                 setRate(a, r)
             }
@@ -169,5 +253,47 @@ object Voices {
             .setNegativeButton("취소", null)
             .setOnDismissListener { tts.stop(); onClose(engineChanged) }
             .show()
+    }
+
+    /** 자연스러운 목소리 내려받기 (진행 막대, 중간에 멈춰도 이어받기) */
+    private fun downloadDialog(a: Activity, done: () -> Unit) {
+        val d = a.resources.displayMetrics.density
+        val bar = android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        val label = TextView(a).apply { text = "준비 중…"; textSize = 14f }
+        val box = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * d).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            addView(label); addView(bar)
+        }
+        var cancelled = false
+        val dlg = AlertDialog.Builder(a)
+            .setTitle("자연스러운 목소리 내려받는 중")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("멈추기") { _, _ -> cancelled = true }
+            .show()
+        Thread {
+            val res = try {
+                Supertonic.download(a.applicationContext, { cancelled }) { got, total ->
+                    val pct = (got * 100 / total).toInt().coerceIn(0, 100)
+                    a.runOnUiThread {
+                        bar.progress = pct
+                        label.text = "${got / (1024 * 1024)}MB / 약 ${total / (1024 * 1024)}MB"
+                    }
+                }
+                Result.success(Unit)
+            } catch (e: Throwable) { Result.failure(e) }
+            a.runOnUiThread {
+                try { dlg.dismiss() } catch (_: Exception) {}
+                res.onFailure { e ->
+                    if (e !is InterruptedException) {
+                        AlertDialog.Builder(a).setMessage("내려받다가 멈췄어요: ${e.message}\n다시 누르면 받은 데까지 이어서 받아요.")
+                            .setPositiveButton("확인", null).show()
+                    }
+                }
+                done()
+            }
+        }.start()
     }
 }

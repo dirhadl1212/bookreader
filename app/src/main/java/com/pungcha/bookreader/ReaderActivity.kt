@@ -1,6 +1,12 @@
 package com.pungcha.bookreader
 
 import android.content.Intent
+import android.media.MediaPlayer
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
@@ -105,6 +111,8 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         session++
+        stopSt()
+        stExec.shutdownNow()
         if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -198,6 +206,7 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun play(from: Int) {
+        if (Voices.useSupertonic(this)) { playSupertonic(from); return }
         if (!ready) { pendingPlay = true; return }
         if (segs.isEmpty()) return
         val start = from.coerceIn(0, segs.size - 1)
@@ -242,9 +251,120 @@ class ReaderActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun pause() {
         session++
-        tts.stop()
+        stopSt()
+        if (::tts.isInitialized) tts.stop()
         playing = false
         updatePlayBtn()
+    }
+
+    // ---------------- 자연스러운 목소리 (Supertonic, 휴대폰 안에서 만듦) ----------------
+
+    private val stExec = Executors.newSingleThreadExecutor()
+    private var stFutures = HashMap<Int, Future<File>>()
+    private var stPage = -1
+    private var stPlayer: MediaPlayer? = null
+
+    /** 문장 하나를 소리 파일로 (이미 만든 건 다시 쓰기) */
+    private fun stFile(i: Int, list: List<Segment>, wait: Boolean): File? {
+        val f = synchronized(this) {
+            stFutures.getOrPut(i) {
+                val g = list[i]
+                val acting = prefs.getBoolean("act", true)
+                val narr = Voices.stVoice(this)
+                val voice = if (acting && g.role != 0) {
+                    // 대사: 남자 인물 목소리 두 가지를 번갈아 (해설이 남자 목소리면 여자 목소리로)
+                    if (narr.startsWith("M")) (if (g.role == 1) "F2" else "F3") else (if (g.role == 1) "M1" else "M3")
+                } else narr
+                val mult = if (acting && g.role == 1) 0.95f else if (acting && g.role == 2) 1.05f else 1f
+                val speed = (rate() * 1.05f * mult).coerceIn(0.7f, 1.7f)
+                val text = g.text
+                val ctx = applicationContext
+                stExec.submit<File> {
+                    val dir = File(cacheDir, "voice").apply { mkdirs() }
+                    val out = File(dir, Supertonic.cacheKey(text, voice, speed) + ".wav")
+                    if (!out.exists()) {
+                        val wav = Supertonic.synth(ctx, text, voice, speed)
+                        // 문장 사이 짧은 숨
+                        val gap = FloatArray((Supertonic.rate * (if (g.role != 0) 0.35f else 0.25f)).toInt())
+                        val tmp = File(dir, out.name + ".tmp")
+                        Supertonic.writeWav(tmp, wav + gap)
+                        tmp.renameTo(out)
+                    }
+                    out
+                }
+            }
+        }
+        return if (wait) f.get() else null
+    }
+
+    private fun playSupertonic(from: Int) {
+        if (segs.isEmpty()) return
+        if (!Supertonic.isReady(this)) {
+            Toast.makeText(this, "자연스러운 목소리를 먼저 내려받아 주세요 (🔊 목소리).", Toast.LENGTH_LONG).show()
+            showSettings()
+            return
+        }
+        val start = from.coerceIn(0, segs.size - 1)
+        session++
+        val s = session
+        stopSt()
+        if (::tts.isInitialized) tts.stop()
+        playing = true
+        updatePlayBtn()
+        if (stPage != index) { synchronized(this) { stFutures = HashMap() }; stPage = index }
+        val list = segs
+        if (!Supertonic.loaded) Toast.makeText(this, "목소리를 준비하는 중이에요. 처음 한 번은 조금 걸려요.", Toast.LENGTH_LONG).show()
+        Thread {
+            try {
+                for (i in start until list.size) {
+                    if (s != session) return@Thread
+                    val f = stFile(i, list, wait = true)!!
+                    // 다음 두 문장은 미리 만들어 둔다
+                    for (j in 1..2) if (i + j < list.size) stFile(i + j, list, wait = false)
+                    if (s != session) return@Thread
+                    main.post { if (s == session) { current = i; highlight(i) } }
+                    playBlocking(f, s)
+                }
+                main.post { if (s == session) pageFinished() }
+            } catch (e: Exception) {
+                main.post {
+                    if (s == session) {
+                        playing = false; updatePlayBtn()
+                        Toast.makeText(this, "자연스러운 목소리로 읽지 못했어요: ${e.cause?.message ?: e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun playBlocking(f: File, s: Int) {
+        val done = CountDownLatch(1)
+        var mine: MediaPlayer? = null
+        main.post {
+            if (s != session) { done.countDown(); return@post }
+            try {
+                val mp = MediaPlayer()
+                mp.setDataSource(f.path)
+                mp.setOnCompletionListener { done.countDown() }
+                mp.setOnErrorListener { _, _, _ -> done.countDown(); true }
+                mp.prepare()
+                mp.start()
+                mine = mp
+                stPlayer = mp
+            } catch (e: Exception) { done.countDown() }
+        }
+        while (!done.await(200, TimeUnit.MILLISECONDS)) { if (s != session) break }
+        main.post {
+            val mp = mine ?: return@post
+            if (stPlayer === mp) stPlayer = null
+            try { mp.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopSt() {
+        try { stPlayer?.stop() } catch (_: Exception) {}
+        try { stPlayer?.release() } catch (_: Exception) {}
+        stPlayer = null
     }
 
     private fun pageFinished() {
