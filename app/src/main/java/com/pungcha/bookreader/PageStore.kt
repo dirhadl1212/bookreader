@@ -33,6 +33,7 @@ data class Page(
 object PageStore {
     private const val FILE = "pages.json"
 
+    @Synchronized
     fun load(ctx: Context): MutableList<Page> {
         val f = File(ctx.filesDir, FILE)
         if (!f.exists()) return mutableListOf()
@@ -64,6 +65,7 @@ object PageStore {
         }
     }
 
+    @Synchronized
     fun save(ctx: Context, pages: List<Page>) {
         val arr = JSONArray()
         pages.forEach {
@@ -117,6 +119,7 @@ object PageStore {
     fun fixOrder(pages: List<Page>) { pages.forEachIndexed { i, p -> p.seq = i } }
 
     /** 한 권의 페이지만 바꿔 저장 (다른 책 페이지는 그대로 둔다) */
+    @Synchronized
     fun saveBook(ctx: Context, book: String, pages: List<Page>) {
         val others = load(ctx).filter { it.book != book }
         save(ctx, others + pages)

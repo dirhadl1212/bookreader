@@ -113,6 +113,23 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!busy) reload()
+        // 백그라운드 작업의 진행 상황을 화면에 반영
+        Jobs.onChange = {
+            if (!busy) reload()
+            if (Jobs.status.isNotEmpty()) status.text = Jobs.status
+            val k = Jobs.openKey
+            if (k != null && !Jobs.running && Jobs.openBook == book) {
+                Jobs.openKey = null
+                val idx = pages.indexOfFirst { PageStore.key(it.text) == k }
+                if (idx >= 0) openReader(idx, autoplay = true)
+            }
+        }
+        if (Jobs.running || Jobs.openKey != null) Jobs.onChange?.invoke()
+    }
+
+    override fun onPause() {
+        Jobs.onChange = null
+        super.onPause()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -225,105 +242,42 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /** 사진에서 글자를 읽어 페이지로 저장 (휴대폰 안에서 처리) */
+    /**
+     * 사진을 앱 폴더로 옮겨 담고(찍은 시각도 함께), 실제 글자 읽기·대조는
+     * 백그라운드 작업(WorkService)에 맡긴다 → 다른 앱을 써도 끊기지 않는다.
+     */
     private fun process(uris: List<Uri>, fromCamera: Boolean, openAfter: Boolean) {
-        if (busy) return
-        busy = true
-        status.text = "글자 읽는 중… 0 / ${uris.size}장"
+        askNotifications()
+        status.text = "사진 가져오는 중… (${uris.size}장)"
+        val targetBook = book
         worker.execute {
-            // 찍은 시각 순서대로 처리 (책 앞쪽부터)
-            val ordered = uris.map { it to PhotoTime.of(this, it) }.sortedBy { it.second }
-            var added = 0
-            var dup = 0
-            var fail = 0
-            var firstKey: String? = null
-            var unverified = 0
-            var verifyError: String? = null
-            ordered.forEachIndexed { n, (uri, taken) ->
-                runOnUiThread { status.text = "글자 읽는 중… ${n + 1} / ${uris.size}장" }
+            val inbox = File(filesDir, "inbox").apply { mkdirs() }
+            val items = uris.mapNotNull { uri ->
                 try {
-                    val r = Ocr.read(this, uri)
-                    // 휴대폰이 읽은 글을 Claude가 원본 사진과 대조해 바로잡는다 (키가 있을 때)
-                    var text = r.text
-                    var pageNo = r.page
-                    var verified = false
-                    val key = apiKey()
-                    if (key.isNotEmpty()) {
-                        runOnUiThread { status.text = "사진과 글자 대조하는 중… ${n + 1} / ${uris.size}장" }
-                        try {
-                            val v = Verifier.verify(key, r.bitmap, r.text)
-                            text = v.text
-                            if (v.page.isNotEmpty()) pageNo = v.page
-                            verified = true
-                        } catch (e: Exception) {
-                            unverified++
-                            verifyError = e.message
-                        }
-                    }
-                    if (text.count { it in '가'..'힣' } < 5) {
-                        fail++
-                    } else {
-                        val id = UUID.randomUUID().toString().take(12)
-                        val thumb = PageStore.saveThumb(this, id, r.bitmap)
-                        val photo = PageStore.savePhoto(this, id, r.bitmap)
-                        val page = Page(
-                            id = id,
-                            title = makeTitle(text),
-                            page = pageNo,
-                            text = text,
-                            image = thumb,
-                            added = System.currentTimeMillis() + n,
-                            taken = taken,
-                            book = book,
-                            verified = verified,
-                            photo = photo,
-                        )
-                        val latch = java.util.concurrent.CountDownLatch(1)
-                        runOnUiThread {
-                            val k = PageStore.key(page.text)
-                            if (firstKey == null) firstKey = k
-                            if (pages.any { PageStore.key(it.text) == k }) {
-                                PageStore.deleteThumb(page); dup++
-                            } else {
-                                pages.add(page)
-                                PageStore.sort(pages)
-                                PageStore.saveBook(this, book, pages)
-                                refresh()
-                                added++
-                            }
-                            latch.countDown()
-                        }
-                        latch.await()
-                    }
-                } catch (e: Exception) {
-                    fail++
-                }
-            }
+                    val taken = PhotoTime.of(this, uri)
+                    val f = File(inbox, UUID.randomUUID().toString() + ".jpg")
+                    contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } }
+                    if (f.exists() && f.length() > 0) f.path to taken else null
+                } catch (e: Exception) { null }
+            }.sortedBy { it.second }
             runOnUiThread {
-                busy = false
-                val msg = buildString {
-                    append("${added}장을 읽었어요.")
-                    if (dup > 0) append(" 이미 있는 페이지 ${dup}장은 뺐어요.")
-                    if (fail > 0) append(" ${fail}장은 글자를 찾지 못했어요. 밝은 곳에서 다시 찍어 주세요.")
-                    if (apiKey().isEmpty() && added > 0) append(" (🔀 버튼에 API 키를 넣으면 사진과 대조해 오타를 고쳐요)")
-                    else if (unverified > 0) append(" ${unverified}장은 사진 대조를 못 했어요: $verifyError (길게 눌러 다시 대조할 수 있어요)")
-                }
-                status.text = msg
-                // 공유로 들어온 사진은 바로 읽어 주기 시작 (이미 있던 페이지여도 그 페이지부터)
-                val openNow = {
-                    if (openAfter && firstKey != null) {
-                        val idx = pages.indexOfFirst { PageStore.key(it.text) == firstKey }
-                        if (idx >= 0) openReader(idx, autoplay = true)
-                    }
-                }
-                // API 키가 있으면 새 페이지가 들어올 때마다 이야기 순서로 자동 정리
-                if (added > 0 && pages.size >= 2 && apiKey().isNotEmpty()) runOrder(openNow) else openNow()
-                if (fromCamera && added > 0) {
+                if (items.isEmpty()) { status.text = "사진을 가져오지 못했어요."; return@runOnUiThread }
+                WorkService.import(this, items.map { it.first }, items.map { it.second }, targetBook, openAfter)
+                status.text = "${items.size}장 처리를 시작했어요. 다른 앱을 써도 알림창에서 계속 진행돼요."
+                if (fromCamera) {
                     Snackbar.make(list, "다음 페이지도 찍을까요?", Snackbar.LENGTH_LONG)
                         .setAction("📷 찍기") { openCamera() }
                         .show()
                 }
             }
+        }
+    }
+
+    /** 안드로이드 13 이상: 진행 상황 알림을 보여도 되는지 한 번 묻기 */
+    private fun askNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 11)
         }
     }
 
@@ -350,79 +304,27 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /** 확인 전 페이지를 모두 차례로 다시 대조 (중간에 멈췄어도 남은 것만 이어서) */
+    /** 확인 전 페이지를 모두 차례로 다시 대조 (백그라운드에서, 남은 것만 이어서) */
     private fun retryAll() {
-        if (busy) return
         val key = apiKey()
         if (key.isEmpty()) { askKey { retryAll() }; return }
         val todo = pages.filter { !it.verified && it.photo.isNotEmpty() && File(it.photo).exists() }
         if (todo.isEmpty()) return
-        busy = true
-        worker.execute {
-            var ok = 0
-            var err: String? = null
-            for ((i, p) in todo.withIndex()) {
-                runOnUiThread { status.text = "사진과 글자 대조하는 중… ${i + 1} / ${todo.size}쪽" }
-                try {
-                    val v = Verifier.verify(key, BitmapFactory.decodeFile(p.photo), p.text)
-                    val latch = java.util.concurrent.CountDownLatch(1)
-                    runOnUiThread {
-                        p.text = v.text
-                        if (v.page.isNotEmpty()) p.page = v.page
-                        p.verified = true
-                        PageStore.saveBook(this, book, pages)
-                        refresh()
-                        latch.countDown()
-                    }
-                    latch.await()
-                    ok++
-                } catch (e: Exception) {
-                    err = e.message
-                    // 키·잔액·인터넷 문제면 더 해도 같으니 멈춘다
-                    if (e is Verifier.VerifyError && (err?.contains("키") == true || err?.contains("크레딧") == true || err?.contains("인터넷") == true)) break
-                }
-            }
-            runOnUiThread {
-                busy = false
-                PageStore.sort(pages)
-                refresh()
-                val left = todo.size - ok
-                status.text = if (left == 0) "${ok}쪽 모두 사진과 대조했어요." else "${ok}쪽 대조했어요. ${left}쪽은 못 했어요: $err (버튼을 다시 누르면 남은 것만 이어서 해요)"
-                if (ok > 0) runOrder(null)
-            }
-        }
+        askNotifications()
+        WorkService.reverify(this, todo.map { it.id }, book)
+        status.text = "${todo.size}쪽 대조를 시작했어요. 다른 앱을 써도 알림창에서 계속 진행돼요."
     }
 
     /** 보관해 둔 원본 사진으로 다시 대조 */
     private fun reverify(p: Page) {
-        if (busy) return
         val key = apiKey()
         if (key.isEmpty()) { askKey { reverify(p) }; return }
         if (p.photo.isEmpty() || !File(p.photo).exists()) {
             status.text = "이 페이지는 원본 사진이 보관되어 있지 않아요(예전 버전에서 넣은 페이지). 사진을 다시 넣어 주세요."
             return
         }
-        busy = true
-        status.text = "사진과 글자 대조하는 중…"
-        worker.execute {
-            val result = try {
-                val bmp = BitmapFactory.decodeFile(p.photo)
-                Result.success(Verifier.verify(key, bmp, p.text))
-            } catch (e: Exception) { Result.failure(e) }
-            runOnUiThread {
-                busy = false
-                result.onSuccess { v ->
-                    val changed = v.text != p.text
-                    p.text = v.text
-                    if (v.page.isNotEmpty()) p.page = v.page
-                    p.verified = true
-                    PageStore.sort(pages)
-                    PageStore.saveBook(this, book, pages)
-                    refresh()
-                    status.text = if (changed) "사진과 대조해서 고쳤어요." else "사진과 똑같아요. 고칠 곳이 없어요."
-                }.onFailure { e -> status.text = "대조하지 못했어요: ${e.message}" }
-            }
-        }
+        WorkService.reverify(this, listOf(p.id), book)
+        status.text = "사진과 다시 대조하는 중…"
     }
 
     private fun move(pos: Int, dir: Int) {
