@@ -12,6 +12,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
 import java.util.Locale
@@ -136,6 +137,13 @@ object Voices {
                 }
             }
             box.addView(dl)
+            val cmp = MaterialButton(a).apply { text = "🎧 10가지 목소리 한 번에 비교하기" }
+            cmp.setOnClickListener {
+                if (!Supertonic.isReady(a)) { stLabel.text = "먼저 자연스러운 목소리를 내려받아 주세요."; return@setOnClickListener }
+                dialog?.dismiss()
+                compareDialog(a)
+            }
+            box.addView(cmp)
         }
 
         // 음성 엔진 고르기 (갤럭시는 '삼성 음성 엔진'이 더 자연스러운 경우가 많음)
@@ -252,6 +260,79 @@ object Voices {
             }
             .setNegativeButton("취소", null)
             .setOnDismissListener { tts.stop(); onClose(engineChanged) }
+            .show()
+    }
+
+    /**
+     * 10가지 목소리를 같은 동화 문장으로 들어 보고 고르는 화면.
+     * 처음 누를 때 휴대폰이 소리를 만들고, 만든 소리는 저장해 두어 다시 누르면 바로 나온다.
+     */
+    fun compareDialog(a: Activity) {
+        val d = a.resources.displayMetrics.density
+        val pad = (16 * d).toInt()
+        val sample = "옛날 옛적, 바람 부는 들판 위에 키 큰 풍차 하나가 살았어요. " +
+            "“안녕? 오늘은 어떤 이야기를 들려줄까?” 풍차가 빙글빙글 돌며 물었지요."
+        val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
+        val info = TextView(a).apply {
+            text = "▶를 눌러 들어 보세요. 처음 한 번은 목소리를 만드느라 몇 초 걸려요.\n마음에 드는 목소리의 ‘고르기’를 누르면 해설 목소리로 정해져요."
+            textSize = 14f
+        }
+        box.addView(info)
+        var player: android.media.MediaPlayer? = null
+        var dlg: AlertDialog? = null
+        val chosen = stVoice(a)
+        val speed = (rate(a) * 1.05f).coerceIn(0.7f, 1.7f)
+        Supertonic.VOICES.forEach { v ->
+            val row = LinearLayout(a).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, (6 * d).toInt(), 0, 0)
+            }
+            val name = TextView(a).apply {
+                text = Supertonic.voiceLabel(v) + if (v == chosen) "  ✔ 지금" else ""
+                textSize = 16f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val play = MaterialButton(a).apply { text = "▶" }
+            val pick = MaterialButton(a, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply { text = "고르기" }
+            play.setOnClickListener {
+                play.isEnabled = false
+                play.text = "…"
+                info.text = Supertonic.voiceLabel(v) + " 만드는 중…"
+                Thread {
+                    val res = try {
+                        val f = java.io.File(a.cacheDir, "voice_cmp_${v}_${speed}.wav")
+                        if (!f.exists()) Supertonic.writeWav(f, Supertonic.synth(a.applicationContext, sample, v, speed))
+                        Result.success(f)
+                    } catch (e: Throwable) { Result.failure(e) }
+                    a.runOnUiThread {
+                        play.isEnabled = true
+                        play.text = "▶"
+                        res.onSuccess { f ->
+                            info.text = Supertonic.voiceLabel(v) + " 듣는 중"
+                            try { player?.release() } catch (_: Exception) {}
+                            try {
+                                player = android.media.MediaPlayer().apply {
+                                    setDataSource(f.path); prepare(); start()
+                                }
+                            } catch (_: Exception) {}
+                        }.onFailure { e -> info.text = "목소리를 만들지 못했어요: ${e.message}" }
+                    }
+                }.start()
+            }
+            pick.setOnClickListener {
+                prefs(a).edit().putString("st_voice", v).apply()
+                Toast.makeText(a, Supertonic.voiceLabel(v) + "로 정했어요.", Toast.LENGTH_SHORT).show()
+                dlg?.dismiss()
+            }
+            row.addView(name); row.addView(play); row.addView(pick)
+            box.addView(row)
+        }
+        dlg = AlertDialog.Builder(a)
+            .setTitle("🎧 목소리 비교")
+            .setView(ScrollView(a).apply { addView(box) })
+            .setNegativeButton("닫기", null)
+            .setOnDismissListener { try { player?.release() } catch (_: Exception) {} }
             .show()
     }
 
